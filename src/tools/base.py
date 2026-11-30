@@ -2,6 +2,7 @@
 import asyncio
 import functools
 import inspect
+import math
 import os
 import time
 import typing
@@ -136,6 +137,8 @@ class ToolBase(ABC):
             # once instead of replaying the inner step twice.
             if name in RECORDED_TOOLS:
                 self._session.record_action(name, signature.bind(*args, **kwargs).arguments)
+            if math.isinf(budget):
+                return await fn(*args, **kwargs)
             try:
                 return await asyncio.wait_for(fn(*args, **kwargs), timeout=budget)
             except asyncio.TimeoutError as exc:

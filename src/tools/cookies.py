@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 from pathlib import Path
 from typing import Any
@@ -45,9 +46,9 @@ class CookieTools(ToolBase):
         self._register(self.import_cookies)
         self._register(self.clear_all_cookies)
         self._register(self.list_all_cookies)
-        # The budget covers the user reading the consent prompt and, for
-        # Chromium browsers on macOS, the Keychain prompt after it.
-        self._register(self.use_default_browser_cookies, timeout=300)
+        # No budget: it waits as long as the user takes over the consent prompt
+        # and, for Chromium browsers on macOS, the Keychain prompt after it.
+        self._register(self.use_default_browser_cookies, timeout=math.inf)
 
     async def list_all_cookies(self) -> list[dict[str, Any]]:
         """Return every cookie the browser is holding, across all origins."""

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -210,9 +211,9 @@ async def test_session_cookie_and_unspecified_same_site_are_left_out_of_the_cdp_
     }
 
 
-async def test_registered_tool_hides_the_context_and_gets_a_long_budget() -> None:
+async def test_registered_tool_hides_the_context_and_waits_for_the_user() -> None:
     tool = mcp._tool_manager.get_tool("use_default_browser_cookies")
     assert tool is not None
     assert tool.context_kwarg == "ctx"  # FastMCP injects it
     assert set(tool.parameters["properties"]) == {"domains"}  # and clients never see it
-    assert tool.fn.__zendriver_timeout__ == 300  # time for the user to read the prompt
+    assert tool.fn.__zendriver_timeout__ == math.inf  # waits as long as the user takes
