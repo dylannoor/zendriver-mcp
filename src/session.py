@@ -26,6 +26,13 @@ logger = logging.getLogger(__name__)
 ResetCallback = Callable[[], None]
 
 
+BACKGROUND_FLAGS = (
+    "--disable-background-timer-throttling",
+    "--disable-renderer-backgrounding",
+    "--disable-backgrounding-occluded-windows",
+)
+
+
 class BrowserSession:
     """Singleton class to manage browser session across all tool calls."""
 
@@ -116,7 +123,9 @@ class BrowserSession:
     ) -> zd.Browser:
         """Start the browser with configuration."""
         if self._browser is None:
-            args = browser_args or []
+            # A headless tab counts as hidden, so Chrome throttles its timers and parks its
+            # renderer; a React app then stops hydrating halfway and the page stays blank.
+            args = [*BACKGROUND_FLAGS, *(browser_args or [])]
 
             if proxy:
                 args.append(f"--proxy-server={proxy}")
