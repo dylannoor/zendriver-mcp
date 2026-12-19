@@ -12,6 +12,8 @@ This module provides :func:`resolve_artifact_path` which:
 2. Resolves user-supplied paths, then refuses them unless the target is
    inside the user's home directory, the system temp dir, or an extra
    directory listed in the ``ZENDRIVER_MCP_ARTIFACT_ROOT`` env var.
+3. Always refuses :func:`state_dir`, where the server keeps what the user
+   consented to: an agent must not be able to grant itself consent.
 
 The goal is a light sandbox, not a security boundary: a tool running as
 the user can always be tricked into writing user-writable files, but
@@ -41,6 +43,18 @@ def _allowed_roots() -> list[Path]:
                 except OSError:
                     continue
     return roots
+
+
+def state_dir() -> Path:
+    """Where the server keeps its own state. Never a target for artefacts."""
+    return Path.home() / ".zendriver-mcp"
+
+
+def _refuse_state_dir(resolved: Path) -> None:
+    # Casefolded: macOS file systems ignore case, Path comparison does not.
+    state = Path(str(state_dir().resolve()).casefold())
+    if Path(str(resolved).casefold()).is_relative_to(state):
+        raise ZendriverMCPError(f"Refusing to write to {resolved}: it holds this server's state.")
 
 
 def _is_under(path: Path, root: Path) -> bool:
@@ -77,6 +91,7 @@ def resolve_artifact_path(
     target = Path(file_path).expanduser()
     # Resolve even if the final component doesn't exist yet.
     resolved = target.resolve()
+    _refuse_state_dir(resolved)
     for root in _allowed_roots():
         if _is_under(resolved, root):
             resolved.parent.mkdir(parents=True, exist_ok=True)
@@ -101,6 +116,7 @@ def resolve_artifact_dir(file_path: str, *, default_prefix: str) -> Path:
         return target
 
     target = Path(file_path).expanduser().resolve()
+    _refuse_state_dir(target)
     for root in _allowed_roots():
         if _is_under(target, root):
             target.mkdir(parents=True, exist_ok=True)

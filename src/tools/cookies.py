@@ -20,7 +20,7 @@ from mcp.server.fastmcp import Context
 from pydantic import BaseModel, ConfigDict, Field
 from zendriver import cdp
 
-from src import browser_cookies
+from src import browser_cookies, cookie_consent
 from src.artifacts import resolve_artifact_path
 from src.errors import ZendriverMCPError
 from src.response import ToolResponse
@@ -36,6 +36,13 @@ class _CookieConsent(BaseModel):
     model_config = ConfigDict(title="Use browser cookies")
 
     allow: bool = Field(description="Copy these cookies into the automation browser")
+
+
+class _RememberableCookieConsent(_CookieConsent):
+    always_allow: bool = Field(
+        default=False,
+        description="Always allow this for these sites and their subdomains, without asking again",
+    )
 
 
 class CookieTools(ToolBase):
@@ -138,7 +145,8 @@ class CookieTools(ToolBase):
             raise ZendriverMCPError(f"No usable domain in {domains!r}")
         scope = ", ".join(wanted) if wanted else "ALL sites"
 
-        if not await self._user_allows(ctx, browser.name, scope):
+        allowed, note = await self._user_allows(ctx, browser.name, wanted, scope)
+        if not allowed:
             return ToolResponse(
                 summary=f"The user did not allow copying {browser.name} cookies. Do not ask again."
             ).to_dict()
@@ -177,18 +185,25 @@ class CookieTools(ToolBase):
         copied = len(params) - skipped
         suffix = f" ({skipped} rejected by Chrome)" if skipped else ""
         return ToolResponse(
-            summary=f"Copied {copied} cookie(s) from {browser.name} for {scope}{suffix}",
+            summary=f"Copied {copied} cookie(s) from {browser.name} for {scope}{suffix}{note}",
             data={"browser": browser.name, **browser_cookies.summarize_domains(cookies)},
         ).to_dict()
 
-    async def _user_allows(self, ctx: Context, browser_name: str, scope: str) -> bool:
-        """Ask the user through the MCP client; no answer means no."""
+    async def _user_allows(
+        self, ctx: Context, browser_name: str, wanted: list[str], scope: str
+    ) -> tuple[bool, str]:
+        """Use the user's standing consent or ask; no answer means no.
+
+        Also returns a note for the summary, empty when there is nothing to add.
+        """
+        if cookie_consent.is_always_allowed(browser_name, wanted):
+            return True, " (always allowed by the user)"
         can_ask = ctx.session.check_client_capability(
             types.ClientCapabilities(elicitation=types.ElicitationCapability())
         )
         if not can_ask:
             if os.environ.get(ALLOW_BROWSER_COOKIES_ENV) == "1":
-                return True
+                return True, ""
             raise ZendriverMCPError(
                 "This MCP client cannot ask the user for consent (no elicitation support), "
                 "so browser cookies stay untouched. The user can allow it without a prompt "
@@ -200,6 +215,17 @@ class CookieTools(ToolBase):
                 "automation browser. The agent driving that browser can then act as you, "
                 "logged in, on those sites."
             ),
-            schema=_CookieConsent,
+            schema=(
+                _RememberableCookieConsent
+                if cookie_consent.can_remember(wanted)
+                else _CookieConsent
+            ),
         )
-        return result.action == "accept" and result.data.allow is True
+        if result.action != "accept" or result.data.allow is not True:
+            return False, ""
+        if isinstance(result.data, _RememberableCookieConsent) and result.data.always_allow:
+            try:
+                cookie_consent.remember(browser_name, wanted)
+            except OSError as exc:
+                return True, f" (always allow could not be remembered: {exc})"
+        return True, ""

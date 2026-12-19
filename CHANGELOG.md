@@ -16,7 +16,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `ZENDRIVER_MCP_ALLOW_BROWSER_COOKIES=1`. Reads Firefox, Zen and
   LibreWolf, Chrome, Arc, Brave, Edge, Vivaldi, Opera and Chromium, and
   Safari, on macOS and Linux. Firefox-family session cookies (no expiry
-  date) are not included.
+  date) are not included. The prompt has an "always allow" box for the
+  named sites and their subdomains; ticked, the user is not asked again for
+  those sites in that browser. It is never offered for ALL sites, and
+  artefact-writing tools refuse the directory it is kept in.
 - Thirteen tools ported from upstream (`ShubhamChoulkar/Zendriver-MCP`
   `34cc504`), rewritten against this fork's conventions (timeout guard,
   typed errors, artifact sandbox, paginated output):

@@ -346,7 +346,7 @@ def normalize_domains(domains: list[str] | None) -> list[str]:
     return out
 
 
-def _wanted(host: str, domains: list[str]) -> bool:
+def is_wanted(host: str, domains: list[str]) -> bool:
     """True when ``host`` is one of ``domains`` or a subdomain of one."""
     if not domains:
         return True
@@ -379,7 +379,7 @@ def read_cookies(
 
     now = time.time()
     return [
-        c for c in cookies if _wanted(c.domain, wanted) and (c.expires is None or c.expires > now)
+        c for c in cookies if is_wanted(c.domain, wanted) and (c.expires is None or c.expires > now)
     ]
 
 
@@ -469,7 +469,7 @@ def _read_chromium(
     for row in rows:
         host, name, value, encrypted, path, expires_utc, secure, http_only, same_site, has_exp = row
         # Filter before decrypting so a per-site copy never touches other values.
-        if not _wanted(host, domains):
+        if not is_wanted(host, domains):
             continue
         if not value and encrypted:
             prefix = bytes(encrypted[:3])
