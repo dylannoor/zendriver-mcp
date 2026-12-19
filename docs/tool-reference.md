@@ -134,6 +134,11 @@ says "ALL sites" when `domains` is left out. A client that cannot show the
 prompt is refused, unless the user starts the server with
 `ZENDRIVER_MCP_ALLOW_BROWSER_COOKIES=1`.
 
+Ticking "always allow" in the prompt skips it from then on for those sites and
+their subdomains, in that browser. It is not offered for "ALL sites". The
+choice is kept in `~/.zendriver-mcp/cookie-consent.json`; remove a site from
+that file, or delete the file, to be asked again.
+
 Supported on macOS and Linux: Firefox, Zen, LibreWolf, Chrome, Arc, Brave,
 Edge, Vivaldi, Opera, Chromium and Safari. Chromium browsers on macOS make
 the Keychain show its own prompt once. Safari needs Full Disk Access for the

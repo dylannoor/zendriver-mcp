@@ -87,8 +87,8 @@ describe_uid(uid="ax_1b2c")    # inspect before clicking
 3. navigate("https://github.com/settings")               # already logged in
 ```
 Always pass the sites you need; leave `domains` out only when the user
-asked for everything. The user sees a consent prompt and nothing is copied
-unless they accept. If they decline, carry on without the cookies (for
+asked for everything. The user sees a consent prompt (unless they chose to
+always allow those sites) and nothing is copied unless they accept. If they decline, carry on without the cookies (for
 example with a normal login) and do not ask again.
 
 ### Fill a Form

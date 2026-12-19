@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from src.artifacts import resolve_artifact_path
+from src.artifacts import resolve_artifact_dir, resolve_artifact_path
 from src.errors import ZendriverMCPError
 
 
@@ -57,3 +57,24 @@ def test_traversal_still_resolves_under_home() -> None:
     tricky = str(Path.home() / ".." / Path.home().name / "ok.txt")
     target = resolve_artifact_path(tricky, default_prefix="x", default_ext="txt")
     assert Path.home() in target.parents or target.parent == Path.home()
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "~/.zendriver-mcp/cookie-consent.json",
+        "~/.ZenDriver-MCP/cookie-consent.json",  # same directory on macOS
+        "~/x/../.zendriver-mcp/new/file.json",
+        "~/link/cookie-consent.json",
+    ],
+)
+def test_the_servers_own_state_is_off_limits(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, path: str
+) -> None:
+    # An agent that can write here could grant itself standing cookie consent.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "link").symlink_to(tmp_path / ".zendriver-mcp")
+    with pytest.raises(ZendriverMCPError, match="Refusing"):
+        resolve_artifact_path(path, default_prefix="x", default_ext="json")
+    with pytest.raises(ZendriverMCPError, match="Refusing"):
+        resolve_artifact_dir(path, default_prefix="x")
