@@ -255,44 +255,84 @@ async def test_download_file_refuses_paths_outside_the_sandbox(stub_mcp: Any) ->
         await tools.download_file("https://a.example/f", save_path="/etc/zendriver-test.bin")
 
 
-async def test_first_navigation_attaches_listeners_before_loading_the_url(
-    fresh_session: BrowserSession,
-) -> None:
-    """Otherwise the page's own requests never reach the network log."""
-    events: list[str] = []
-    tab = MagicMock()
-    tab.send = AsyncMock(side_effect=lambda _cmd: events.append("cdp enable"))
-    tab.get = AsyncMock(side_effect=lambda url: events.append(f"load {url}"))
+def _fake_browser(session: BrowserSession, events: list[str], tab_ids: tuple[str, ...]) -> Any:
+    """A browser whose CDP calls, page loads and focus grabs all land in ``events``."""
 
-    async def open_tab(url: str, new_tab: bool = False) -> MagicMock:
+    def record(command: Any) -> Any:
+        request = next(command)
+        background = request.get("params", {}).get("background")
+        events.append(request["method"] + (f" background={background}" if background else ""))
+        return tab_ids[-1]
+
+    def tab(target_id: str) -> MagicMock:
+        fake = MagicMock(target_id=target_id)
+        fake.send = AsyncMock(side_effect=record)
+        fake.get = AsyncMock(side_effect=lambda url: events.append(f"load {url}"))
+        for grab in ("bring_to_front", "activate"):
+            setattr(fake, grab, AsyncMock(side_effect=lambda: events.append("raise window")))
+        return fake
+
+    browser = MagicMock(tabs=[tab(t) for t in tab_ids], update_targets=AsyncMock())
+    browser.connection.send = AsyncMock(side_effect=record)
+
+    async def reuse_first_tab(url: str) -> MagicMock:
         events.append(f"open {url}")
-        return tab
+        return browser.tabs[0]
 
-    fresh_session._browser = MagicMock(get=open_tab)
-    await fresh_session.navigate("https://a.example/")
+    browser.get = reuse_first_tab
+    session._browser = browser
+    return browser
 
-    assert events == ["open about:blank", "cdp enable", "cdp enable", "load https://a.example/"]
+
+# The listeners go on before the load, otherwise the page's own requests never
+# reach the network log. Focus emulation keeps a tab in the background rendering.
+_PREPARE_AND_LOAD = [
+    "Emulation.setFocusEmulationEnabled",
+    "Network.enable",
+    "Runtime.enable",
+    "load https://a.example/",
+]
+_OPEN_IN_BACKGROUND = "Target.createTarget background=True"
 
 
-async def test_new_tab_attaches_listeners_before_loading_the_url(
+async def test_first_navigation_prepares_the_first_tab_before_loading_the_url(
     fresh_session: BrowserSession,
 ) -> None:
     events: list[str] = []
-    tab = MagicMock()
-    tab.send = AsyncMock(side_effect=lambda _cmd: events.append("cdp enable"))
-    tab.get = AsyncMock(side_effect=lambda url: events.append(f"load {url}"))
+    browser = _fake_browser(fresh_session, events, ("first",))
+    assert await fresh_session.navigate("https://a.example/") is browser.tabs[0]
+    assert events == ["open about:blank", *_PREPARE_AND_LOAD]
 
-    async def open_tab(url: str, new_tab: bool = False) -> MagicMock:
-        events.append(f"open {url} new_tab={new_tab}")
-        return tab
 
-    fresh_session._browser = MagicMock(get=open_tab)
+async def test_new_tab_opens_in_the_background_and_is_prepared_before_loading(
+    fresh_session: BrowserSession,
+) -> None:
+    events: list[str] = []
+    browser = _fake_browser(fresh_session, events, ("first", "created"))
     tab_id, created = await fresh_session.create_tab("https://a.example/")
+    assert created is browser.tabs[1] and tab_id == "tab_1"
+    assert events == [_OPEN_IN_BACKGROUND, *_PREPARE_AND_LOAD]
 
-    assert created is tab and tab_id == "tab_1"
-    assert events == [
-        "open about:blank new_tab=True",
-        "cdp enable",
-        "cdp enable",
-        "load https://a.example/",
-    ]
+
+async def test_navigate_in_a_new_tab_opens_it_in_the_background(
+    fresh_session: BrowserSession,
+) -> None:
+    events: list[str] = []
+    browser = _fake_browser(fresh_session, events, ("first", "created"))
+    assert await fresh_session.navigate("https://a.example/", new_tab=True) is browser.tabs[1]
+    assert events == [_OPEN_IN_BACKGROUND, *_PREPARE_AND_LOAD]
+
+
+async def test_switch_tab_changes_the_current_tab_without_raising_the_window(
+    fresh_session: BrowserSession,
+) -> None:
+    events: list[str] = []
+    browser = _fake_browser(fresh_session, events, ("first", "created"))
+    await fresh_session.navigate("https://a.example/")
+    await fresh_session.navigate("https://a.example/", new_tab=True)
+    events.clear()
+
+    await fresh_session.switch_tab("tab_1")
+
+    assert fresh_session.page is browser.tabs[0]
+    assert "raise window" not in events

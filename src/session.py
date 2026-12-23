@@ -163,12 +163,16 @@ class BrowserSession:
                 self._run_reset_callbacks()
 
     async def _setup_cdp_listeners(self, tab: zd.Tab) -> None:
-        """Set up CDP event listeners for network and console logging."""
+        """Prepare a tab for use: network and console logging, and focus emulation."""
         tab_id = id(tab)
         if self._cdp_enabled_tabs.get(tab_id):
             return  # Already set up
 
         try:
+            # Without this a tab in the background counts as hidden and stops
+            # rendering, and we never raise one: that steals the user's focus.
+            await tab.send(cdp.emulation.set_focus_emulation_enabled(True))
+
             # Enable Network domain
             await tab.send(cdp.network.enable())
 
@@ -263,6 +267,17 @@ class BrowserSession:
         if len(self._console_logs) > 500:
             self._console_logs = self._console_logs[-500:]
 
+    async def _open_background_tab(self) -> zd.Tab:
+        """Open a blank tab. ``browser.get(new_tab=True)`` would raise the window."""
+        browser = self.browser
+        if browser.connection is None:
+            raise BrowserNotStartedError()
+        target_id = await browser.connection.send(
+            cdp.target.create_target("about:blank", background=True)
+        )
+        await browser.update_targets()
+        return next(tab for tab in browser.tabs if tab.target_id == target_id)
+
     async def navigate(self, url: str, new_tab: bool = False) -> zd.Tab:
         """Navigate to a URL."""
         browser = self.browser
@@ -270,7 +285,9 @@ class BrowserSession:
             # Open the tab blank and attach the listeners before loading
             # ``url``, otherwise the page's own requests (document, first
             # API calls) never reach the network log.
-            self._page = await browser.get("about:blank", new_tab=new_tab)
+            self._page = (
+                await self._open_background_tab() if new_tab else await browser.get("about:blank")
+            )
             # Track the tab
             self._tab_counter += 1
             tab_id = f"tab_{self._tab_counter}"
@@ -282,8 +299,7 @@ class BrowserSession:
 
     async def create_tab(self, url: str | None = None) -> tuple[str, zd.Tab]:
         """Create a new tab and return its ID."""
-        browser = self.browser
-        tab = await browser.get("about:blank", new_tab=True)
+        tab = await self._open_background_tab()
 
         # Set up CDP listeners before loading ``url`` so its requests are logged
         await self._setup_cdp_listeners(tab)
@@ -296,11 +312,10 @@ class BrowserSession:
         return tab_id, tab
 
     async def switch_tab(self, tab_id: str) -> zd.Tab:
-        """Switch to a specific tab."""
+        """Make a tab the current one, without raising the browser window."""
         if tab_id not in self._tabs:
             raise ValueError(f"Tab not found: {tab_id}")
         self._page = self._tabs[tab_id]
-        await self._page.bring_to_front()
         return self._page
 
     async def close_tab(self, tab_id: str) -> None:
