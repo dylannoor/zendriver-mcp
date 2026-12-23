@@ -142,8 +142,9 @@ that file, or delete the file, to be asked again.
 Supported on macOS and Linux: Firefox, Zen, LibreWolf, Chrome, Arc, Brave,
 Edge, Vivaldi, Opera, Chromium and Safari. Chromium browsers on macOS make
 the Keychain show its own prompt once. Safari needs Full Disk Access for the
-app that runs the server. Firefox-family browsers only hand over cookies
-with an expiry date; pure session cookies are not in their cookie file.
+app that runs the server. Firefox-family browsers keep session cookies (no
+expiry date) in their session-restore file, which they rewrite every 15
+seconds or so; a login from a moment ago may need a second try.
 
 ## Network control (`network_control.py`)
 

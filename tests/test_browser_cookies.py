@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import plistlib
 import sqlite3
 import struct
@@ -325,6 +326,139 @@ def test_firefox_reads_rows_the_running_browser_has_not_checkpointed(tmp_path: P
     finally:
         live.close()
     assert names == {"old", "new"}
+
+
+# ---------------------------------------------------------------- firefox session cookies
+
+
+def _mozlz4(data: bytes) -> bytes:
+    """Pack ``data`` the way Firefox does, as one LZ4 run of literals."""
+    length = len(data)
+    if length < 15:
+        head = bytes([length << 4])
+    else:
+        full, rest = divmod(length - 15, 255)
+        head = b"\xf0" + b"\xff" * full + bytes([rest])
+    return b"mozLz40\0" + struct.pack("<I", length) + head + data
+
+
+def _session_cookie(name: str, host: str = "a.io", **over: Any) -> dict[str, Any]:
+    # Firefox leaves ``secure`` and ``httponly`` out when they are false.
+    attrs = {"firstPartyDomain": "", "partitionKey": "", "privateBrowsingId": 0, "userContextId": 0}
+    attrs.update(over.pop("attrs", {}))
+    return {
+        "host": host,
+        "name": name,
+        "value": f"v-{name}",
+        "path": "/",
+        "sameSite": 256,
+        "originAttributes": attrs,
+        **over,
+    }
+
+
+def _write_session(path: Path, *cookies: dict[str, Any]) -> None:
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(_mozlz4(json.dumps({"windows": [], "cookies": cookies}).encode()))
+
+
+def test_firefox_session_cookies_come_along_with_the_persistent_ones(tmp_path: Path) -> None:
+    """Logins such as Microsoft's ESTSAUTH have no expiry and never reach cookies.sqlite."""
+    _write_session(
+        tmp_path / "sessionstore-backups/recovery.jsonlz4",
+        _session_cookie("sid", ".a.io", path="/app", secure=True, httponly=True, sameSite=0),
+        _session_cookie("plain"),
+        _session_cookie("elsewhere", "b.io"),
+    )
+    cookies = {c.name: c for c in _read_firefox(tmp_path, [_row("kept", "a.io")], ["a.io"])}
+    assert set(cookies) == {"sid", "plain", "kept"}
+    assert cookies["sid"] == bc.BrowserCookie(
+        name="sid",
+        value="v-sid",
+        domain=".a.io",
+        path="/app",
+        secure=True,
+        http_only=True,
+        same_site="None",
+        expires=None,
+    )
+    plain = cookies["plain"]
+    assert (plain.secure, plain.http_only, plain.same_site) == (False, False, None)
+
+
+@pytest.mark.parametrize(
+    "attrs",
+    [{"userContextId": 2}, {"partitionKey": "(https,b.io)"}, {"privateBrowsingId": 1}],
+)
+def test_firefox_session_cookies_outside_the_default_context_are_skipped(
+    tmp_path: Path, attrs: dict[str, Any]
+) -> None:
+    _write_session(
+        tmp_path / "sessionstore-backups/recovery.jsonlz4",
+        _session_cookie("main"),
+        _session_cookie("other", attrs=attrs),
+    )
+    assert [c.name for c in _read_firefox(tmp_path, [])] == ["main"]
+
+
+def test_firefox_persistent_cookie_is_set_after_a_session_cookie_of_the_same_name(
+    tmp_path: Path,
+) -> None:
+    """The last one set wins in Chrome, and the session file lags behind the database."""
+    _write_session(
+        tmp_path / "sessionstore-backups/recovery.jsonlz4", _session_cookie("sid", value="old")
+    )
+    cookies = _read_firefox(tmp_path, [_row("sid", "a.io", value="new")])
+    assert [c.value for c in cookies] == ["old", "new"]
+
+
+def test_firefox_that_was_closed_keeps_its_session_in_the_profile_root(tmp_path: Path) -> None:
+    _write_session(tmp_path / "sessionstore.jsonlz4", _session_cookie("sid"))
+    assert [c.name for c in _read_firefox(tmp_path, [])] == ["sid"]
+
+
+def test_firefox_live_session_beats_an_older_one(tmp_path: Path) -> None:
+    _write_session(tmp_path / "sessionstore-backups/recovery.jsonlz4", _session_cookie("live"))
+    _write_session(tmp_path / "sessionstore-backups/recovery.baklz4", _session_cookie("backup"))
+    _write_session(tmp_path / "sessionstore.jsonlz4", _session_cookie("closed"))
+    assert [c.name for c in _read_firefox(tmp_path, [])] == ["live"]
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        b"",
+        b"not a mozlz4 file",
+        _mozlz4(b'{"cookies": []}')[:-4],
+        _mozlz4(b"no json"),
+        _mozlz4(b"[]"),
+        _mozlz4(b'{"cookies": [{"name": "half"}]}'),
+        b"mozLz40\0" + struct.pack("<I", 5) + b"\x10a\x09\x00",  # match before the start
+    ],
+)
+def test_firefox_unreadable_session_file_falls_back_to_the_next(
+    tmp_path: Path, broken: bytes
+) -> None:
+    _write_session(tmp_path / "sessionstore-backups/recovery.baklz4", _session_cookie("backup"))
+    (tmp_path / "sessionstore-backups/recovery.jsonlz4").write_bytes(broken)
+    names = [c.name for c in _read_firefox(tmp_path, [_row("kept", "a.io")])]
+    assert names == ["backup", "kept"]
+
+
+def test_unpack_mozlz4_reads_what_the_reference_encoder_wrote() -> None:
+    """Block made with python-lz4: long literals, a far match and an overlapping one."""
+    expected = json.dumps(
+        {
+            "windows": ["abcdefghijklmnopqrstuvwxyz0123456789"],
+            "pad": "a" * 300,
+            "cookies": [{"host": "a.io", "name": "sid"}] * 2,
+        }
+    ).encode()
+    block = (
+        b'\xff0{"windows": ["abcdefghijklmnopqrstuvwxyz0123456789"], "pad": "a\x01\x00\xff\x19\xa1'
+        b'", "cookiel\x01a{"hostE\x01\xff\x07.io", "name": "sid"}, !\x00\tPd"}]}'
+    )
+    assert bc._unpack_mozlz4(b"mozLz40\0" + struct.pack("<I", len(expected)) + block) == expected
 
 
 def test_unreadable_database_becomes_a_typed_error(tmp_path: Path) -> None:
