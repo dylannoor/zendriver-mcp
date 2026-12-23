@@ -59,6 +59,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `Network.requestWillBeSentExtraInfo` on Chrome 156+ (Chrome renamed
   `privateNetworkRequestPolicy`), which logged a `KeyError` traceback
   to stderr for every single request.
+- `switch_tab`, `new_tab` and `navigate(new_tab=True)` no longer pull the
+  browser window to the front. Tabs in the background keep rendering and
+  report themselves as visible and focused.
 - The network log now includes a page's own requests on the first
   `navigate` and on `new_tab(url)`. The CDP listeners were attached
   after the page had loaded, so the document and its first API calls
