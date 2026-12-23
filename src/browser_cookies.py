@@ -9,7 +9,8 @@ to run before the user has answered.
 
 Three storage formats cover every browser we know:
 
-- Firefox family (Firefox, Zen, LibreWolf): plain SQLite.
+- Firefox family (Firefox, Zen, LibreWolf): plain SQLite, plus the
+  session-restore file for cookies without an expiry date.
 - Chromium family (Chrome, Arc, Brave, Edge, Vivaldi, Opera): SQLite with
   AES-encrypted values. The key lives in the macOS Keychain (macOS shows
   its own prompt the first time) or the Linux secret service.
@@ -25,6 +26,7 @@ from __future__ import annotations
 import configparser
 import hashlib
 import json
+import logging
 import plistlib
 import shutil
 import sqlite3
@@ -41,6 +43,8 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from src.errors import ZendriverMCPError
+
+logger = logging.getLogger(__name__)
 
 # Seconds between 1601-01-01 (Chromium's epoch) / 2001-01-01 (Apple's) and 1970-01-01.
 _CHROMIUM_EPOCH_OFFSET = 11_644_473_600
@@ -418,10 +422,6 @@ def _same_site(code: int, secure: bool, strict: int, lax: int, none: int) -> str
 
 
 def _read_firefox(store: Path) -> list[BrowserCookie]:
-    # ponytail: persistent cookies only. Firefox keeps session cookies (no
-    # expiry) in sessionstore-backups/recovery.jsonlz4, a mozlz4 file the
-    # stdlib cannot unpack. Add an lz4 reader if logins that live in
-    # session cookies turn out to matter.
     with _snapshot(store) as conn:
         # Only the default context: container tabs and partitioned
         # third-party cookies share this table under other originAttributes
@@ -430,7 +430,9 @@ def _read_firefox(store: Path) -> list[BrowserCookie]:
             "SELECT name, value, host, path, expiry, isSecure, isHttpOnly, sameSite "
             "FROM moz_cookies WHERE originAttributes = ''"
         ).fetchall()
-    cookies = []
+    # Session cookies first: the session file lags a few seconds behind the
+    # database, and Chrome keeps the last cookie set under the same name.
+    cookies = _read_firefox_session(store.parent)
     for name, value, host, path, expiry, secure, http_only, same_site in rows:
         expiry = float(expiry or 0)
         # Recent Firefox versions store milliseconds; anything this large
@@ -450,6 +452,84 @@ def _read_firefox(store: Path) -> list[BrowserCookie]:
             )
         )
     return cookies
+
+
+def _read_firefox_session(profile: Path) -> list[BrowserCookie]:
+    """Cookies without an expiry date, which Firefox only keeps in its session file.
+
+    Many logins live there (Microsoft's ``ESTSAUTH``, SharePoint's ``FedAuth``).
+    """
+    for name in (
+        "sessionstore-backups/recovery.jsonlz4",  # while the browser runs
+        "sessionstore-backups/recovery.baklz4",
+        "sessionstore.jsonlz4",  # after it was closed
+    ):
+        path = profile / name
+        try:
+            entries = json.loads(_unpack_mozlz4(path.read_bytes())).get("cookies", [])
+            return [
+                BrowserCookie(
+                    name=c.get("name", ""),
+                    value=c.get("value", ""),
+                    domain=c["host"],
+                    path=c.get("path") or "/",
+                    secure=bool(c.get("secure")),
+                    http_only=bool(c.get("httponly")),
+                    same_site=_same_site(
+                        int(c.get("sameSite") or 0), bool(c.get("secure")), strict=2, lax=1, none=0
+                    ),
+                    expires=None,
+                )
+                for c in entries
+                # Default context only, as in _read_firefox().
+                if not any((c.get("originAttributes") or {}).values())
+            ]
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            logger.warning("skipping unreadable session file %s: %r", path, exc)
+    return []
+
+
+def _unpack_mozlz4(blob: bytes) -> bytes:
+    """Unpack Mozilla's LZ4 container: magic, uint32 size, one raw LZ4 block."""
+    if blob[:8] != b"mozLz40\0":
+        raise ValueError("not a mozlz4 file")
+    out = bytearray()
+    pos = 12
+
+    def run_length(nibble: int) -> int:
+        nonlocal pos
+        length = nibble
+        while nibble == 15:  # 15 means more bytes follow, up to one below 255
+            length += blob[pos]
+            pos += 1
+            if blob[pos - 1] != 255:
+                break
+        return length
+
+    try:
+        while pos < len(blob):
+            token = blob[pos]
+            pos += 1
+            literals = run_length(token >> 4)
+            out += blob[pos : pos + literals]
+            pos += literals
+            if pos >= len(blob):
+                break  # the last sequence has no match
+            offset = blob[pos] | blob[pos + 1] << 8
+            pos += 2
+            length = run_length(token & 15) + 4
+            if not 0 < offset <= len(out):
+                raise ValueError("LZ4 match points outside the data")
+            # A match may overlap its own output: repeat the part that exists.
+            chunk = out[-offset:]
+            out += (chunk * (length // offset + 1))[:length]
+    except IndexError:
+        raise ValueError("truncated LZ4 block") from None
+    if len(out) != int.from_bytes(blob[8:12], "little"):
+        raise ValueError("LZ4 block does not have the size its header names")
+    return bytes(out)
 
 
 def _read_chromium(

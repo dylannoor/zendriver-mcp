@@ -179,8 +179,15 @@ class CookieTools(ToolBase):
             for param in params:
                 try:
                     await jar.set_all([param])
-                except Exception:  # noqa: BLE001
+                except Exception as exc:  # noqa: BLE001
                     skipped += 1
+                    if skipped == len(params):
+                        # Not a picky Chrome: the browser is usually gone by now,
+                        # since the consent prompt can stay open for hours.
+                        raise ZendriverMCPError(
+                            f"The automation browser took none of the {skipped} cookies ({exc}). "
+                            "If it has closed, call stop_browser and start_browser, then retry."
+                        ) from exc
 
         copied = len(params) - skipped
         suffix = f" ({skipped} rejected by Chrome)" if skipped else ""

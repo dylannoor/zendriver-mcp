@@ -205,6 +205,13 @@ async def test_one_rejected_cookie_does_not_lose_the_rest(h: _Harness) -> None:
     assert out["summary"] == "Copied 2 cookie(s) from Zen for github.com (1 rejected by Chrome)"
 
 
+async def test_a_browser_that_takes_no_cookie_at_all_is_an_error(h: _Harness) -> None:
+    """The browser can die while the prompt is open; that is not Chrome being picky."""
+    h.set_all.side_effect = RuntimeError("no close frame received or sent")
+    with pytest.raises(ZendriverMCPError, match="no close frame received or sent"):
+        await h.run(["github.com"])
+
+
 async def test_session_cookie_and_unspecified_same_site_are_left_out_of_the_cdp_call(
     h: _Harness,
 ) -> None:
